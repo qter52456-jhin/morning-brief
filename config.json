@@ -1,0 +1,77 @@
+{
+  "_說明": "晨報產生器設定檔。只使用公開資料；修改後不用改程式。",
+  "output_dir": "out",
+  "brief_time": "06:30",
+  "browser_paths": [
+    "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+    "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
+    "C:/Program Files/Google/Chrome/Application/chrome.exe",
+    "/usr/bin/google-chrome",
+    "/usr/bin/chromium-browser",
+    "/usr/bin/chromium"
+  ],
+  "calendar": {
+    "market": "TW",
+    "_market_說明": "市場別欄位，預設台灣；之後可擴充其他市場",
+    "skip_non_trading_day": true,
+    "tw_close_time": "13:30"
+  },
+  "us_indices": {
+    "source_name": "Yahoo Finance（非官方介面）",
+    "range": "1mo",
+    "items": [
+      {
+        "symbol": "^DJI",
+        "name": "道瓊工業"
+      },
+      {
+        "symbol": "^GSPC",
+        "name": "標普 500"
+      },
+      {
+        "symbol": "^IXIC",
+        "name": "那斯達克"
+      },
+      {
+        "symbol": "^SOX",
+        "name": "費城半導體"
+      }
+    ]
+  },
+  "news": {
+    "_說明": "新聞範圍：前一個台股交易日收盤（tw_close_time）後 after_close_hours 小時起，到晨報時間 brief_time 止；similar_threshold：標題相似度門檻（0～1，越低合併越多）",
+    "after_close_hours": 1,
+    "max_per_source": 40,
+    "similar_threshold": 0.6,
+    "sources": [
+      {
+        "name": "鉅亨網台股",
+        "url": "https://news.cnyes.com/rss/v1/news/category/tw_stock"
+      },
+      {
+        "name": "經濟日報證券",
+        "url": "https://money.udn.com/rssfeed/news/1001/5590?ch=money"
+      },
+      {
+        "name": "經濟日報即時",
+        "url": "https://money.udn.com/rssfeed/news/1001/5591?ch=money"
+      },
+      {
+        "name": "Yahoo股市台股",
+        "url": "https://tw.stock.yahoo.com/rss?category=tw-market"
+      },
+      {
+        "name": "中央社財經",
+        "url": "https://feeds.feedburner.com/rsscna/finance"
+      },
+      {
+        "name": "Google新聞：台股",
+        "url": "https://news.google.com/rss/search?q=%E5%8F%B0%E8%82%A1&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
+      },
+      {
+        "name": "Google新聞：美股",
+        "url": "https://news.google.com/rss/search?q=%E7%BE%8E%E8%82%A1&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
+      }
+    ]
+  }
+}

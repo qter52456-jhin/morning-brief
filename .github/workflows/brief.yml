@@ -1,0 +1,86 @@
+# 每個平日早上 06:00（台灣時間）自動產生晨報，發布到 GitHub Pages。
+# GitHub 的排程常延遲 5～30 分鐘，所以提早半小時啟動；新聞仍只收到 06:30 為止。
+name: 晨報
+
+on:
+  schedule:
+    - cron: "0 22 * * 0-4"   # UTC 週日～週四 22:00 ＝ 台灣週一～週五 06:00
+  workflow_dispatch:          # 也可以在 Actions 頁面手動執行
+    inputs:
+      force:
+        description: "休市日也強制產生"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write   # 只用在「保持排程不被停用」的空白紀錄
+  pages: write
+  id-token: write
+
+concurrency:
+  group: brief
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TZ: Asia/Taipei
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安裝中文字型
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-noto-cjk
+
+      - name: 產生晨報
+        run: python brief.py ${{ inputs.force && '--force' || '' }}
+
+      - name: 整理要發布的網頁
+        id: site
+        run: |
+          day=$(date +%F)
+          if [ -f "out/$day/index.html" ]; then
+            mkdir -p _site
+            cp out/$day/* _site/
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "今天沒有產生晨報（休市），網頁維持上一份。"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.site.outputs.publish == 'true'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      # 公開專案超過 60 天沒有新紀錄，GitHub 會自動停用排程；超過 45 天就補一筆空白紀錄
+      - name: 保持排程不被停用
+        run: |
+          last=$(git log -1 --format=%ct)
+          if [ $(( $(date +%s) - last )) -gt $((45*86400)) ]; then
+            git config user.name "morning-brief"
+            git config user.email "morning-brief@users.noreply.github.com"
+            git commit --allow-empty -m "保持排程啟用"
+            git push
+          fi
+
+    outputs:
+      publish: ${{ steps.site.outputs.publish }}
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4
