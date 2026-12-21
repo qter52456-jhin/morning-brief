@@ -18,6 +18,10 @@ import shutil
 import ssl
 import subprocess
 import sys
+import time
+import unicodedata
+import urllib.error
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -204,6 +208,52 @@ def _similar(a: set[str], b: set[str], threshold: float) -> bool:
     return len(a & b) / min(len(a), len(b)) >= threshold
 
 
+def resolve_google(link: str) -> str:
+    """Google 新聞的轉址 → 新聞原始網址（貼到 LINE 才會顯示正確的預覽）。失敗時傳回原網址。"""
+    m = re.match(r"https://news\.google\.com/rss/articles/([^?]+)", link)
+    if not m:
+        return link
+    gid = m.group(1)
+    for attempt in range(3):
+        time.sleep(0.6 + attempt * 3)  # 查詢間隔；被 Google 暫時限制（429）時等久一點再試
+        try:
+            return _resolve_google_once(gid, link)
+        except urllib.error.HTTPError as e:
+            if e.code != 429 or attempt == 2:
+                print(f"[提醒] Google 新聞網址還原失敗，保留原網址：{e}", file=sys.stderr)
+                return link
+        except Exception as e:
+            print(f"[提醒] Google 新聞網址還原失敗，保留原網址：{e}", file=sys.stderr)
+            return link
+    return link
+
+
+def _resolve_google_once(gid: str, link: str) -> str:
+    """向 Google 查詢一次轉址對應的原始網址；失敗時丟出例外，由呼叫端決定是否重試。"""
+    page = fetch(f"https://news.google.com/rss/articles/{gid}").decode("utf-8", "replace")
+    sg = re.search(r'data-n-a-sg="([^"]+)"', page).group(1)
+    ts = int(re.search(r'data-n-a-ts="([^"]+)"', page).group(1))
+    inner = ["garturlreq", [["X", "X", ["X", "X"], None, None, 1, 1, "US:en", None, 1, None, None, None,
+                             None, None, 0, 1], "X", "X", 1, [1, 1, 1], 1, 1, None, 0, 0, None, 0], gid, ts, sg]
+    body = urllib.parse.urlencode({"f.req": json.dumps([[["Fbv4je", json.dumps(inner), None, "generic"]]])})
+    req = urllib.request.Request(
+        "https://news.google.com/_/DotsSplashUi/data/batchexecute", data=body.encode(),
+        headers={**UA, "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8"})
+    with urllib.request.urlopen(req, timeout=20, context=SSL_CTX) as r:
+        text = r.read().decode("utf-8")
+    url = json.loads(json.loads(text.split("\n\n")[1])[0][2])[1]
+    return url if url.startswith("http") else link
+
+
+def shorten_url(link: str) -> str:
+    """把網址裡編碼過的中文字（例如 Yahoo 的 %E6%96%B0…）還原成中文，縮短長度，LINE 才認得出是連結。
+    標點符號維持編碼，避免 LINE 在全形標點處把網址切斷。"""
+    def dec(m):
+        ch = urllib.parse.unquote(m.group(0))
+        return "".join(c if unicodedata.category(c)[0] in "LN" else urllib.parse.quote(c) for c in ch)
+    return re.sub(r"(?:%[0-9A-Fa-f]{2})+", dec, link)
+
+
 def get_news(cfg: dict, start: dt.datetime, end: dt.datetime) -> list[dict]:
     """抓取 start～end 之間發布的新聞；同一事件的多則報導合併，保留內容最詳盡的一則。"""
     raw = []
@@ -251,7 +301,8 @@ def get_news(cfg: dict, start: dt.datetime, end: dt.datetime) -> list[dict]:
     for g in sorted(groups, key=lambda g: -g["main"]["t"].timestamp()):  # 新的在前
         m = g["main"]
         out.append({
-            "source": m["source"], "title": m["title"], "link": m["link"], "time": m["time"],
+            "source": m["source"], "title": m["title"], "time": m["time"],
+            "link": shorten_url(resolve_google(m["link"])),  # 只處理會被複製的主要報導
             "others": [{"source": o["source"], "title": o["title"], "link": o["link"]} for o in g["others"]],
         })
     return out
