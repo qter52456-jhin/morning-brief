@@ -497,10 +497,32 @@ footer{{font-size:12px;color:#888;padding:12px;text-align:center}}
 {items or '<p>這段時間沒有抓到新聞。</p>'}
 <div id="msg"></div>
 </main>
-<div class="bar"><button onclick="copyLinks()">複製勾選的新聞</button></div>
+<div class="bar"><button style="flex:2;background:#06c755" onclick="shareLinks()">分享勾選的新聞</button><button style="background:#666" onclick="copyLinks()">複製</button></div>
 <textarea id="buf"></textarea>
 <footer>只使用公開資料，僅供內部參考。圖片與數字請核對後再貼出。</footer>
 <script>
+// 版本檢查：從主畫面打開時手機可能顯示快取的舊版；發現網路上有新版就自動重新載入
+const BUILD='{dt.datetime.now(TW):%Y%m%d%H%M%S}';
+function checkNew(){{
+  fetch(location.pathname+'?t='+Date.now(),{{cache:'no-store'}}).then(r=>r.text()).then(t=>{{
+    const m=t.match(/const BUILD='(\\d+)'/);
+    if(m&&m[1]!==BUILD)location.replace(location.pathname+'?v='+m[1]);
+  }}).catch(()=>{{}});
+}}
+checkNew();
+document.addEventListener('visibilitychange',()=>{{if(document.visibilityState==='visible')checkNew();}});
+// 勾選的新聞組成「標題＋連結」文字
+function pickedText(){{
+  const picked=[...document.querySelectorAll('.n input:checked')].map(i=>'・'+i.dataset.t+'\\n'+i.dataset.l);
+  return [picked.length,picked.join('\\n\\n')];
+}}
+// 分享勾選的新聞：叫出手機分享選單（選 LINE→群組）；不支援分享時改成複製
+function shareLinks(){{
+  const [n,text]=pickedText();const msg=document.getElementById('msg');
+  if(!n){{msg.textContent='請先勾選新聞';return;}}
+  if(navigator.share){{navigator.share({{text}}).catch(()=>{{}});}}
+  else copyLinks();
+}}
 // 把勾選的新聞組成「標題＋連結」的文字並複製
 function copyLinks(){{
   const picked=[...document.querySelectorAll('.n input:checked')].map(i=>'・'+i.dataset.t+'\\n'+i.dataset.l);

@@ -5,6 +5,9 @@ name: 晨報
 on:
   schedule:
     - cron: "0 22 * * 0-4"   # UTC 週日～週四 22:00 ＝ 台灣週一～週五 06:00
+  push:                       # 程式或設定更新時，自動重新產生當天的晨報
+    branches: [main]
+    paths: ["brief.py", "config.json", ".github/workflows/brief.yml"]
   workflow_dispatch:          # 也可以在 Actions 頁面手動執行
     inputs:
       force:
