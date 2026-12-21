@@ -453,7 +453,8 @@ def duty_page(day: dt.date, images: list[tuple[str, str]], errors: list[str], ne
     errs = "".join(f"<li>{html.escape(e)}</li>" for e in errors)
     items = "".join(
         f'<label class="n"><input type="checkbox" data-t="{html.escape(n["title"])}" data-l="{html.escape(n["link"])}">'
-        f'<span><b>{html.escape(n["title"])}</b><small>{html.escape(n["source"])}　{n["time"]}</small>{_others(n)}</span></label>'
+        f'<span><b>{html.escape(n["title"])}</b><small>{html.escape(n["source"])}　{n["time"]}</small>{_others(n)}</span>'
+        f'<button class="sh" type="button" onclick="shareOne(event,this)">分享</button></label>'
         for n in news
     )
     return f"""<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8">
@@ -473,6 +474,9 @@ img{{width:100%;display:block}}
 .err{{background:#fff3cd;border:1px solid #e0c060;border-radius:8px;padding:8px 12px;font-size:14px}}
 .n{{display:flex;gap:10px;background:#fff;border-radius:8px;padding:10px;margin-bottom:6px;align-items:flex-start}}
 .n input{{width:20px;height:20px;margin-top:2px;flex:none}}
+.n span{{flex:1}}
+.sh{{flex:none;padding:6px 10px;font-size:13px;background:#06c755;border-radius:6px}}
+.imgbtn{{width:100%;margin:0 0 14px;background:#06c755}}
 .n span{{min-width:0;overflow-wrap:anywhere}}
 .n details{{font-size:12px;color:#666;margin-top:4px}} .n details ul{{margin:4px 0 0;padding-left:18px}}
 .n b{{display:block;font-size:15px;font-weight:600}} .n small{{color:#888;font-size:12px}}
@@ -486,6 +490,7 @@ footer{{font-size:12px;color:#888;padding:12px;text-align:center}}
 <main>
 {f'<div class="err"><b>請注意（產生失敗的項目，請改用原本方式截圖）：</b><ul>{errs}</ul></div>' if errors else ''}
 <h2>① 圖片（長按存圖，或點「下載」）</h2>
+<button class="imgbtn" type="button" onclick="shareImages()">一次分享三張圖</button>
 {imgs}
 <h2>② 新聞（勾選要貼的幾則）</h2>
 <p style="font-size:13px;color:#666;margin:-4px 0 8px">發布時間：{span}　共 {len(news)} 則（同事件已合併）</p>
@@ -508,6 +513,24 @@ function copyLinks(){{
 }}
 // 剪貼簿介面不能用時（例如本機檔案），改用選取文字的舊方法
 function fallback(text,done){{const b=document.getElementById('buf');b.value=text;b.select();document.execCommand('copy');done();}}
+// 分享單則新聞：手機叫出系統分享選單（選 LINE→群組），一則一則各自成為一則訊息
+function shareOne(ev,btn){{
+  ev.preventDefault();ev.stopPropagation();  // 不要順便勾選
+  const i=btn.parentElement.querySelector('input');
+  const text=i.dataset.t+'\n'+i.dataset.l;
+  if(navigator.share){{navigator.share({{text}}).catch(()=>{{}});}}
+  else window.open('https://line.me/R/share?text='+encodeURIComponent(text),'_blank');  // 電腦版改開 LINE 分享頁
+}}
+// 三張圖一次分享（手機支援才有效；不支援時請長按存圖）
+async function shareImages(){{
+  const msg=document.getElementById('msg');
+  try{{
+    const files=await Promise.all([...document.querySelectorAll('figure img')].map(async img=>{{
+      const b=await (await fetch(img.src)).blob();return new File([b],img.src.split('/').pop(),{{type:'image/png'}});}}));
+    if(navigator.canShare&&navigator.canShare({{files}})){{await navigator.share({{files}});}}
+    else alert('這台裝置不支援一次分享圖片，請長按圖片存檔。');
+  }}catch(e){{if(e.name!=='AbortError')alert('分享失敗：'+e.message);}}
+}}
 </script></body></html>"""
 
 
