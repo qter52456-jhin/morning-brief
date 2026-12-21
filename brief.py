@@ -491,9 +491,9 @@ def main() -> int:
 
     # 三張圖各自獨立：某一項失敗時，其他照常產生
     jobs = [
-        ("三大法人買賣超", "1_institutional", lambda: get_institutional(prev_day), card_institutional, 450),
-        ("融資融券餘額增減", "2_margin", lambda: get_margin(prev_day), card_margin, 400),
-        ("美股四大指數", "3_us_indices", lambda: get_us(cfg["us_indices"], brief_at), card_us, 445),
+        ("三大法人買賣超", "1_institutional", lambda: get_institutional(prev_day), card_institutional, 480),
+        ("融資融券餘額增減", "2_margin", lambda: get_margin(prev_day), card_margin, 425),
+        ("美股四大指數", "3_us_indices", lambda: get_us(cfg["us_indices"], brief_at), card_us, 485),
     ]
     images, errors, dates = [], [], {}
     for title, name, getter, render, height in jobs:
