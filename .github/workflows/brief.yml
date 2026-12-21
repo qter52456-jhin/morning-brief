@@ -50,6 +50,9 @@ jobs:
         run: |
           day=$(date +%F)
           if [ -f "out/$day/index.html" ]; then
+            # 網頁程式有語法錯誤就不發布（按鈕會全部失效），網頁維持上一份
+            python -c "import re,sys;print(re.search(r'<script>(.*)</script>',open(sys.argv[1],encoding='utf-8').read(),re.S).group(1))" "out/$day/index.html" > page.js
+            node --check page.js
             mkdir -p _site
             cp out/$day/* _site/
             echo "publish=true" >> "$GITHUB_OUTPUT"

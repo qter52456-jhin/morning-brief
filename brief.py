@@ -516,12 +516,17 @@ function pickedText(){{
   const picked=[...document.querySelectorAll('.n input:checked')].map(i=>'・'+i.dataset.t+'\\n'+i.dataset.l);
   return [picked.length,picked.join('\\n\\n')];
 }}
-// 分享勾選的新聞：叫出手機分享選單（選 LINE→群組）；不支援分享時改成複製
+// 分享文字：先叫出手機分享選單；叫不出來時改開 LINE 的分享頁（直接選群組）
+function shareText(text){{
+  const line=()=>location.href='https://line.me/R/share?text='+encodeURIComponent(text);
+  if(navigator.share){{navigator.share({{text}}).catch(e=>{{if(e.name!=='AbortError')line();}});}}
+  else line();
+}}
+// 分享勾選的新聞（合成一則訊息）
 function shareLinks(){{
   const [n,text]=pickedText();const msg=document.getElementById('msg');
   if(!n){{msg.textContent='請先勾選新聞';return;}}
-  if(navigator.share){{navigator.share({{text}}).catch(()=>{{}});}}
-  else copyLinks();
+  shareText(text);
 }}
 // 把勾選的新聞組成「標題＋連結」的文字並複製
 function copyLinks(){{
@@ -535,23 +540,20 @@ function copyLinks(){{
 }}
 // 剪貼簿介面不能用時（例如本機檔案），改用選取文字的舊方法
 function fallback(text,done){{const b=document.getElementById('buf');b.value=text;b.select();document.execCommand('copy');done();}}
-// 分享單則新聞：手機叫出系統分享選單（選 LINE→群組），一則一則各自成為一則訊息
+// 分享單則新聞：一則一則各自成為一則訊息
 function shareOne(ev,btn){{
   ev.preventDefault();ev.stopPropagation();  // 不要順便勾選
   const i=btn.parentElement.querySelector('input');
-  const text=i.dataset.t+'\n'+i.dataset.l;
-  if(navigator.share){{navigator.share({{text}}).catch(()=>{{}});}}
-  else window.open('https://line.me/R/share?text='+encodeURIComponent(text),'_blank');  // 電腦版改開 LINE 分享頁
+  shareText(i.dataset.t+'\\n'+i.dataset.l);
 }}
-// 三張圖一次分享（手機支援才有效；不支援時請長按存圖）
-async function shareImages(){{
-  const msg=document.getElementById('msg');
-  try{{
-    const files=await Promise.all([...document.querySelectorAll('figure img')].map(async img=>{{
-      const b=await (await fetch(img.src)).blob();return new File([b],img.src.split('/').pop(),{{type:'image/png'}});}}));
-    if(navigator.canShare&&navigator.canShare({{files}})){{await navigator.share({{files}});}}
-    else alert('這台裝置不支援一次分享圖片，請長按圖片存檔。');
-  }}catch(e){{if(e.name!=='AbortError')alert('分享失敗：'+e.message);}}
+// 三張圖：打開頁面時先下載好，按下去才能立刻叫出分享選單（iPhone 要求必須是「剛按下」才可分享）
+let FILES=null;
+Promise.all([...document.querySelectorAll('figure img')].map(img=>fetch(img.src).then(r=>r.blob())
+  .then(b=>new File([b],img.src.split('/').pop(),{{type:'image/png'}})))).then(f=>FILES=f).catch(()=>{{}});
+function shareImages(){{
+  if(!FILES){{alert('圖片還在下載，請等一兩秒再按。');return;}}
+  if(!(navigator.canShare&&navigator.canShare({{files:FILES}}))){{alert('這台裝置不支援一次分享圖片，請長按圖片存檔。');return;}}
+  navigator.share({{files:FILES}}).catch(e=>{{if(e.name!=='AbortError')alert('分享失敗：'+e.message);}});
 }}
 </script></body></html>"""
 
