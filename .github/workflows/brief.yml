@@ -1,10 +1,10 @@
-# 每個平日早上 06:00（台灣時間）自動產生晨報，發布到 GitHub Pages。
-# GitHub 的排程常延遲 5～30 分鐘，所以提早半小時啟動；新聞仍只收到 06:30 為止。
+# 每個平日早上 05:50（台灣時間）自動產生晨報，發布到 GitHub Pages。
+# GitHub 的排程常延遲 5～30 分鐘，所以提早 40 分鐘啟動；新聞仍只收到 06:30 為止。
 name: 晨報
 
 on:
   schedule:
-    - cron: "0 22 * * 0-4"   # UTC 週日～週四 22:00 ＝ 台灣週一～週五 06:00
+    - cron: "50 21 * * 0-4"  # UTC 週日～週四 21:50 ＝ 台灣週一～週五 05:50
   push:                       # 程式或設定更新時，自動重新產生當天的晨報
     branches: [main]
     paths: ["brief.py", "config.json", ".github/workflows/brief.yml"]

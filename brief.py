@@ -115,6 +115,30 @@ def prev_tw_trading_day(d: dt.date) -> dt.date:
     return x
 
 
+def recent_trading_days(last: dt.date, n: int) -> list[dt.date]:
+    """到 last 為止（含）最近 n 個台股交易日，由舊到新。"""
+    days = [last]
+    while len(days) < n:
+        days.append(prev_tw_trading_day(days[-1]))
+    return days[::-1]
+
+
+def with_trend(getter, day: dt.date, n: int, notes: list[str], title: str) -> dict:
+    """取得當日資料，並附上近 n 個交易日的資料（trend，由舊到新）。
+    較早日期抓不到時只提醒、不畫趨勢，當日的主要數字照常產生。"""
+    data = getter(day)
+    try:
+        hist = []
+        for d in recent_trading_days(day, n)[:-1]:
+            time.sleep(2)  # 證交所會限制短時間大量查詢
+            hist.append(getter(d))
+        data["trend"] = hist + [dict(data)]
+    except Exception as e:
+        data["trend"] = []
+        notes.append(f"{title}的近 {n} 日趨勢抓取失敗，圖片只有當日數字：{e}")
+    return data
+
+
 # ───────────── 資料：三大法人 ─────────────
 
 def get_institutional(day: dt.date) -> dict:
@@ -156,36 +180,98 @@ def get_margin(day: dt.date) -> dict:
         "fin_amt": amt / 1e5, "fin_amt_chg": amt_chg / 1e5,  # 仟元 → 億元
         "fin_lots": fin, "fin_lots_chg": fin_chg,
         "short_lots": short, "short_lots_chg": short_chg,
+        "fin_amt_prev": (amt - amt_chg) / 1e5, "short_lots_prev": short - short_chg,
     }
+
+
+def margin_history(day: dt.date) -> list[dict]:
+    """近一年（到 day 為止）每日資券餘額，由舊到新。FinMind 彙整證交所資料，一次查詢就能取得整年。"""
+    start = day - dt.timedelta(days=365)
+    d = fetch_json("https://api.finmindtrade.com/api/v4/data?dataset=TaiwanStockTotalMarginPurchaseShortSale"
+                   f"&start_date={start}&end_date={day}")
+    by: dict[dt.date, dict] = {}
+    for r in d["data"]:
+        by.setdefault(dt.date.fromisoformat(r["date"]), {})[r["name"]] = r
+    out = []
+    for k in sorted(by):
+        m, s = by[k].get("MarginPurchaseMoney"), by[k].get("ShortSale")
+        if m and s and k <= day:
+            out.append({"date": k, "fin_amt": m["TodayBalance"] / 1e8, "fin_amt_prev": m["YesBalance"] / 1e8,
+                        "short_lots": s["TodayBalance"], "short_lots_prev": s["YesBalance"]})
+    return out
+
+
+def get_margin_full(day: dt.date, n: int, notes: list[str]) -> dict:
+    """當日數字取自證交所，另附近 n 個交易日趨勢與近一年高低點。歷史資料異常時，趨勢改向證交所逐日查詢。"""
+    data = get_margin(day)
+    try:
+        hist = margin_history(day)
+        if hist and hist[-1]["date"] == day:  # 和證交所的當日數字核對，不一致就不採用
+            if abs(hist[-1]["fin_amt"] - data["fin_amt"]) > 0.01 or hist[-1]["short_lots"] != data["short_lots"]:
+                raise RuntimeError("和證交所當日數字不一致")
+            hist.pop()
+        hist.append({k: data[k] for k in ("date", "fin_amt", "fin_amt_prev", "short_lots", "short_lots_prev")})
+        if len(hist) < 200:
+            raise RuntimeError(f"只有 {len(hist)} 個交易日的資料")
+        if [h["date"] for h in hist[-n:]] != recent_trading_days(day, n):
+            raise RuntimeError("最近幾個交易日的資料不完整")
+    except Exception as e:
+        notes.append(f"資券近一年歷史資料無法使用，圖片不標註高低點：{e}")
+        return with_trend(get_margin, day, n, notes, "融資融券")
+    data["trend"] = hist[-n:]
+    data["range"] = {}
+    for key in ("fin_amt", "short_lots"):
+        pts = list(zip(balances(hist, key), (h["date"] for h in hist)))
+        data["range"][key] = {"low": min(pts), "high": max(pts)}
+    return data
+
+
+def balances(rows: list[dict], key: str) -> list[float]:
+    """每日餘額；較早日期採用次一交易日公布的「前日餘額」（官方更正後的數字）。"""
+    return [n[key + "_prev"] for n in rows[1:]] + [rows[-1][key]]
 
 
 # ───────────── 資料：美股四大指數 ─────────────
 
 def get_us(cfg: dict, cutoff: dt.datetime) -> dict:
-    """cutoff：晨報時間；只採用這個時間以前的資料。"""
+    """最近一個交易日的五分鐘走勢與平盤（前一交易日收盤）。cutoff：晨報時間；只採用這個時間以前的資料。"""
     out = []
     now = min(dt.datetime.now(dt.timezone.utc), cutoff).timestamp()
+
+    def chart(sym, rng, interval):
+        d = fetch_json(
+            f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}?range={rng}&interval={interval}"
+        )["chart"]["result"][0]
+        off = d["meta"].get("gmtoffset", 0)
+        days: dict[dt.date, list[float]] = {}
+        for t, c in zip(d["timestamp"], d["indicators"]["quote"][0]["close"]):
+            if c is not None and t < now:
+                days.setdefault(dt.datetime.fromtimestamp(t + off, dt.timezone.utc).date(), []).append(c)
+        return d["meta"], off, days
+
     for it in cfg["items"]:
         sym = urllib.request.quote(it["symbol"])
-        d = fetch_json(
-            f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}?range={cfg['range']}&interval=1d"
-        )["chart"]["result"][0]
-        pts = [(t, c) for t, c in zip(d["timestamp"], d["indicators"]["quote"][0]["close"]) if c is not None and t < now]
-        if len(pts) < 2:
+        meta, off, bars = chart(sym, "5d", "5m")
+        _, _, daily = chart(sym, "1mo", "1d")
+        if len(bars) < 2:
             raise RuntimeError(f"{it['name']} 資料不足")
-        off = d["meta"].get("gmtoffset", 0)
-        last_t, last = pts[-1]
-        prev = pts[-2][1]
-        reg = d["meta"].get("currentTradingPeriod", {}).get("regular", {})
-        intraday = reg.get("start", 0) <= now < reg.get("end", 0)
+        prev_day, day = sorted(bars)[-2:]
+        series = bars[day]
+        # 收盤價：優先用日線；日線當天常常暫時是空的，改用即時報價（要確認是同一天），最後才用分時的最後一筆
+        mt = meta.get("regularMarketTime", 0)
+        if day in daily:
+            close = daily[day][-1]
+        elif mt < now and dt.datetime.fromtimestamp(mt + off, dt.timezone.utc).date() == day:
+            close = meta["regularMarketPrice"]
+        else:
+            close = series[-1]
+        base = daily[prev_day][-1] if prev_day in daily else bars[prev_day][-1]
+        reg = meta.get("currentTradingPeriod", {}).get("regular", {})
         out.append({
-            "name": it["name"],
-            "close": last,
-            "chg": last - prev,
-            "pct": (last - prev) / prev * 100,
-            "series": [c for _, c in pts],
-            "date": dt.datetime.fromtimestamp(last_t + off, dt.timezone.utc).date(),
-            "intraday": intraday,
+            "name": it["name"], "close": close, "base": base,
+            "chg": close - base, "pct": (close - base) / base * 100,
+            "series": series + [close], "date": day,
+            "intraday": reg.get("start", 0) <= now < reg.get("end", 0),
         })
     return {"items": out, "source": cfg["source_name"]}
 
@@ -254,18 +340,55 @@ def shorten_url(link: str) -> str:
     return re.sub(r"(?:%[0-9A-Fa-f]{2})+", dec, link)
 
 
-def get_news(cfg: dict, start: dt.datetime, end: dt.datetime) -> list[dict]:
-    """抓取 start～end 之間發布的新聞；同一事件的多則報導合併，保留內容最詳盡的一則。"""
+def parse_rss(data: bytes) -> ET.Element:
+    """解析 RSS；有些來源（例如鉅亨網）的網址含有未轉換的 & 或控制字元，會讓解析失敗，先修正再試一次。"""
+    try:
+        return ET.fromstring(data)
+    except ET.ParseError:
+        text = data.decode("utf-8", "replace")
+        text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", text)
+        # CDATA 裡的 & 是合法的，不處理
+        parts = re.split(r"(<!\[CDATA\[.*?\]\]>)", text, flags=re.S)
+        text = "".join(p if p.startswith("<![CDATA[") else re.sub(r"&(?!#?\w+;)", "&amp;", p) for p in parts)
+        return ET.fromstring(text.encode("utf-8"))
+
+
+def rank_news(items: list[dict], cfg: dict) -> list[dict]:
+    """依重要程度排序：越多則報導談同一件事、標題含越多重點字詞，分數越高。
+    依序挑選時，和已選的新聞主題接近就扣分，避免前幾則都在講同一件事。"""
+    for it in items:
+        key = it["main"]["key"]
+        hot = sum(_similar(key, o["main"]["key"], cfg["topic_threshold"]) for o in items if o is not it)
+        words = sum(w in it["main"]["title"] for w in cfg["priority_words"])
+        it["score"] = min(hot + 2 * len(it["others"]), 6) + 2 * min(words, 3)
+        it["topics"] = [k for k in cfg["topic_limits"] if re.search(k, it["main"]["title"])]
+    picked, rest = [], list(items)
+    while rest and len(picked) < cfg["top_count"] + cfg["more_count"]:
+        def value(g):
+            same = sum(_similar(g["main"]["key"], p["main"]["key"], cfg["topic_threshold"]) for p in picked)
+            # 同一類主題（例如美股收盤）超過設定的則數，就排到後面
+            full = any(sum(k in p["topics"] for p in picked) >= cfg["topic_limits"][k] for k in g["topics"])
+            return g["score"] - 4 * same - (20 if full else 0), g["main"]["t"].timestamp()
+        best = max(rest, key=value)
+        picked.append(best)
+        rest.remove(best)
+    return picked
+
+
+def get_news(cfg: dict, start: dt.datetime, end: dt.datetime, notes: list[str]) -> list[dict]:
+    """抓取 start～end 之間發布的新聞；同一事件的多則報導合併，保留內容最詳盡的一則，再依重要程度挑選。"""
     raw = []
+    exclude = re.compile("|".join(cfg["exclude_patterns"])) if cfg["exclude_patterns"] else None
     for src in cfg["sources"]:
         try:
-            root = ET.fromstring(fetch(src["url"]))
+            root = parse_rss(fetch(src["url"]))
         except Exception as e:
             print(f"[提醒] 新聞來源 {src['name']} 抓取失敗：{e}", file=sys.stderr)
+            notes.append(f"新聞來源「{src['name']}」抓取失敗，今天的清單不含這個來源")
             continue
         n = 0
         for item in root.iter("item"):
-            title = (item.findtext("title") or "").strip()
+            title = html.unescape(item.findtext("title") or "").strip()
             link = (item.findtext("link") or "").strip()
             if not title or not link:
                 continue
@@ -276,6 +399,8 @@ def get_news(cfg: dict, start: dt.datetime, end: dt.datetime) -> list[dict]:
                 t = None
             if t is None or not (start <= t < end):
                 continue  # 沒有發布時間或超過時間範圍的不收
+            if exclude and exclude.search(title):
+                continue  # 設定檔列出的雜訊（彩券、過時的盤前盤中消息等）
             desc = re.sub(r"<[^>]+>", "", html.unescape(item.findtext("description") or ""))
             raw.append({
                 "source": src["name"], "title": title, "link": link, "t": t,
@@ -298,7 +423,7 @@ def get_news(cfg: dict, start: dt.datetime, end: dt.datetime) -> list[dict]:
             groups.append({"main": it, "others": []})
 
     out = []
-    for g in sorted(groups, key=lambda g: -g["main"]["t"].timestamp()):  # 新的在前
+    for g in rank_news(groups, cfg):
         m = g["main"]
         out.append({
             "source": m["source"], "title": m["title"], "time": m["time"],
@@ -326,6 +451,44 @@ def page(body: str) -> str:
     return f'<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><style>{CSS}</style></head><body>{body}</body></html>'
 
 
+TREND_HD = ('<div style="margin-top:18px;padding-top:14px;border-top:2px solid #ddd;font-size:22px;'
+            'font-weight:700;color:#444">')
+
+
+def trend_institutional(trend: list[dict]) -> str:
+    """近期交易日：上方是每日合計長條圖，下方表格列出三大法人各自的買賣超。"""
+    if not trend:
+        return ""
+    w, h, left, pad = 832, 200, 92, 30
+
+    def short(v):
+        return signed(v, 1 if abs(v) < 10 else 0)
+    step = (w - left) / len(trend)
+    hi = max(0, *(d["total"] for d in trend))
+    lo = min(0, *(d["total"] for d in trend))
+    scale = (h - 2 * pad) / ((hi - lo) or 1)
+    zero = pad + hi * scale
+    bars = ""
+    for i, d in enumerate(trend):
+        v = d["total"]
+        cx = left + step * (i + .5)
+        bh = max(abs(v) * scale, 2)
+        bars += (f'<rect x="{cx - 22:.1f}" y="{zero - bh if v >= 0 else zero:.1f}" width="44" height="{bh:.1f}" rx="3" fill="{color(v)}"/>'
+                 f'<text x="{cx:.1f}" y="{zero - bh - 8 if v >= 0 else zero + bh + 22:.1f}" text-anchor="middle" '
+                 f'font-size="20" font-weight="800" fill="{color(v)}">{short(v)}</text>')
+    svg = (f'<svg width="{w}" height="{h}" style="display:block">'
+           f'<text x="0" y="{zero + 7:.1f}" font-size="22" font-weight="700" fill="#222">合計</text>'
+           f'<line x1="{left}" x2="{w}" y1="{zero:.1f}" y2="{zero:.1f}" stroke="#999" stroke-width="1.5"/>{bars}</svg>')
+    cell = f'style="text-align:center;width:{step:.1f}px;font-size:20px;padding:5px 0'
+    head = "".join(f'<td {cell};color:#666">{d["date"].month}/{d["date"].day}</td>' for d in trend)
+    body = ""
+    for k, (name, _) in enumerate(trend[-1]["rows"]):
+        tds = "".join(f'<td {cell};font-weight:700;color:{color(d["rows"][k][1])}">{short(d["rows"][k][1])}</td>' for d in trend)
+        body += f'<tr style="border-top:1px solid #eee"><td style="font-size:22px;font-weight:700">{name}</td>{tds}</tr>'
+    return (f'{TREND_HD}近 {len(trend)} 個交易日<span class="unit">億元</span></div>{svg}'
+            f'<table style="width:100%;border-collapse:collapse;table-layout:fixed"><tr><td style="width:{left}px"></td>{head}</tr>{body}</table>')
+
+
 def card_institutional(d: dict) -> str:
     rows = d["rows"]
     mx = max(abs(v) for _, v in rows + [("合計", d["total"])]) or 1
@@ -347,64 +510,127 @@ def card_institutional(d: dict) -> str:
     <div style="font-size:56px;font-weight:900;color:{color(t)}">{signed(t)}<span class="unit">億</span></div>
   </div>
   <table style="width:100%;border-collapse:collapse">{trs}</table>
+  {trend_institutional(d['trend'])}
   <div class="ft"><span>資料來源：臺灣證券交易所</span><span>僅供內部參考</span></div>
 </div>"""
     return page(body)
 
 
+def trend_balance(trend: list[dict], key: str, name: str, unit: str, digits: int) -> str:
+    """近期餘額折線；每一點標示餘額，下方列出日期與當日增減。"""
+    vals = balances(trend, key)
+    chgs = [v - d[key + "_prev"] for v, d in zip(vals, trend)]
+    w, h = 832, 130
+    step = w / len(vals)
+    lo, rng = min(vals), (max(vals) - min(vals)) or 1
+    pts = [(step * (i + .5), 100 - (v - lo) / rng * 66) for i, v in enumerate(vals)]
+    line = " ".join(f"{x:.1f},{y:.1f}" for x, y in pts)
+    # 低點的標籤放在下方，避免壓到折線
+    low = [all(v < o for o in vals[max(i - 1, 0):i] + vals[i + 1:i + 2]) for i, v in enumerate(vals)]
+    dots = "".join(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="5" fill="#37474f"/>'
+                   f'<text x="{x:.1f}" y="{y + 25 if b else y - 13:.1f}" text-anchor="middle" font-size="19" font-weight="700" fill="#222">{v:,.0f}</text>'
+                   for (x, y), v, b in zip(pts, vals, low))
+    tds = "".join(f'<td style="text-align:center;font-size:18px;color:#666">{d["date"].month}/{d["date"].day}'
+                  f'<div style="font-size:18px;font-weight:800;color:{color(c)}">{signed(c, digits)}</div></td>'
+                  for d, c in zip(trend, chgs))
+    return (f'<div style="margin-top:14px"><div style="font-size:22px;font-weight:700;color:#222">{name}<span class="unit">{unit}</span></div>'
+            f'<svg width="{w}" height="{h}" style="display:block"><polyline points="{line}" fill="none" stroke="#37474f" stroke-width="3" stroke-linejoin="round"/>{dots}</svg>'
+            f'<table style="width:100%;border-collapse:collapse;table-layout:fixed"><tr>{tds}</tr></table></div>')
+
+
+def trend_margin(trend: list[dict]) -> str:
+    if not trend:
+        return ""
+    return (f'{TREND_HD}近 {len(trend)} 個交易日<span class="unit">折線為餘額，下方為當日增減</span></div>'
+            f'{trend_balance(trend, "fin_amt", "融資餘額", "億元", 1)}{trend_balance(trend, "short_lots", "融券餘額", "張", 0)}')
+
+
+def year_range(r: dict | None, value: float, digits: int) -> str:
+    """近一年高低點，以及目前餘額落在高低點之間的位置。"""
+    if not r:
+        return ""
+    (lo, lo_d), (hi, hi_d) = r["low"], r["high"]
+    pos = (value - lo) / ((hi - lo) or 1) * 100
+
+    def end(label, v, d, align):
+        tag = f"近一年{label}點" + ("（今日）" if v == value else "")
+        return (f'<div style="text-align:{align}"><div style="font-size:16px;color:#777">{tag}</div>'
+                f'<div style="font-size:20px;font-weight:800;color:#222">{v:,.{digits}f}</div>'
+                f'<div style="font-size:16px;color:#777">{d.year}/{d.month}/{d.day}</div></div>')
+    return (f'<div style="margin-top:14px;padding-top:12px;border-top:1px solid #ddd">'
+            f'<div style="position:relative;height:8px;background:#dfe3e6;border-radius:4px;margin:4px 8px 10px">'
+            f'<div style="position:absolute;left:{pos:.1f}%;top:-5px;width:18px;height:18px;margin-left:-9px;border-radius:50%;background:#37474f"></div></div>'
+            f'<div style="display:flex;justify-content:space-between">{end("低", lo, lo_d, "left")}{end("高", hi, hi_d, "right")}</div></div>')
+
+
 def card_margin(d: dict) -> str:
-    def tile(title, value, unit, chg, chg_unit, digits):
+    rng = d.get("range", {})
+
+    def tile(title, value, unit, chg, chg_unit, digits, key):
         return f"""
     <div style="flex:1;border:2px solid #ddd;border-radius:10px;padding:18px 22px">
       <div style="font-size:24px;font-weight:700;color:#444">{title}</div>
       <div style="font-size:44px;font-weight:900;margin:6px 0">{value:,.{digits}f}<span class="unit">{unit}</span></div>
       <div style="font-size:30px;font-weight:800;color:{color(chg)}">{'▲' if chg > 0 else '▼' if chg < 0 else '－'} {signed(chg, digits)}<span class="unit">{chg_unit}</span></div>
+      {year_range(rng.get(key), value, digits)}
     </div>"""
     body = f"""
 <div class="card">
   <div class="hd"><h1>融資融券餘額增減<span class="unit">上市</span></h1><div class="dt">{md(d['date'])}</div></div>
   <div style="display:flex;gap:18px">
-    {tile('融資餘額', d['fin_amt'], '億', d['fin_amt_chg'], '億', 2)}
-    {tile('融券餘額', d['short_lots'], '張', d['short_lots_chg'], '張', 0)}
+    {tile('融資餘額', d['fin_amt'], '億', d['fin_amt_chg'], '億', 2, 'fin_amt')}
+    {tile('融券餘額', d['short_lots'], '張', d['short_lots_chg'], '張', 0, 'short_lots')}
   </div>
   <div style="margin-top:14px;font-size:22px;color:#444">融資張數 {d['fin_lots']:,.0f} 張（<b style="color:{color(d['fin_lots_chg'])}">{signed(d['fin_lots_chg'], 0)} 張</b>）</div>
-  <div class="ft"><span>資料來源：臺灣證券交易所（今日餘額為輔助參考，以次日公布之前日餘額為準）</span><span>僅供內部參考</span></div>
+  {trend_margin(d['trend'])}
+  <div class="ft"><span>資料來源：臺灣證券交易所{"、FinMind（歷史資料）" if rng else ""}；今日餘額以次日公布為準</span><span>僅供內部參考</span></div>
 </div>"""
     return page(body)
 
 
-def spark(series: list[float], w: int = 230, h: int = 60) -> str:
-    lo, hi = min(series), max(series)
+def area(series: list[float], base: float, uid: int, w: int = 396, h: int = 130) -> str:
+    """當日走勢面積圖：虛線為平盤；平盤以上紅色、以下綠色。"""
+    lo, hi = min(series + [base]), max(series + [base])
     rng = (hi - lo) or 1
-    pts = " ".join(
-        f"{i / (len(series) - 1) * w:.1f},{h - (v - lo) / rng * (h - 6) - 3:.1f}" for i, v in enumerate(series)
-    )
-    c = color(series[-1] - series[0])
-    return (f'<svg width="{w}" height="{h}" viewBox="0 0 {w} {h}"><polyline points="{pts}" fill="none" '
-            f'stroke="{c}" stroke-width="3" stroke-linejoin="round"/></svg>')
+
+    def y(v):
+        return h - 5 - (v - lo) / rng * (h - 10)
+    pts = [(i / (len(series) - 1) * (w - 6), y(v)) for i, v in enumerate(series)]
+    line = " ".join(f"{px:.1f},{py:.1f}" for px, py in pts)
+    b = y(base)
+    shape = f"0,{b:.1f} {line} {pts[-1][0]:.1f},{b:.1f}"
+    red, green = color(1), color(-1)
+    parts = ""
+    # 同一條線畫兩次，各自只露出平盤以上／以下的部分
+    for name, c, top, height in (("u", red, 0, b), ("d", green, b, h - b)):
+        parts += (f'<clipPath id="{name}{uid}"><rect x="0" y="{top:.1f}" width="{w}" height="{max(height, 0):.1f}"/></clipPath>'
+                  f'<g clip-path="url(#{name}{uid})"><polygon points="{shape}" fill="{c}" opacity=".25"/>'
+                  f'<polyline points="{line}" fill="none" stroke="{c}" stroke-width="2.5" stroke-linejoin="round"/></g>')
+    ex, ey = pts[-1]
+    return (f'<svg width="{w}" height="{h}" style="display:block">{parts}'
+            f'<line x1="0" x2="{w}" y1="{b:.1f}" y2="{b:.1f}" stroke="#555" stroke-width="1.5" stroke-dasharray="4 4"/>'
+            f'<circle cx="{ex:.1f}" cy="{ey:.1f}" r="4.5" fill="{color(series[-1] - base)}"/></svg>')
 
 
 def card_us(d: dict) -> str:
     items = d["items"]
     dates = sorted({i["date"] for i in items})
     note = "（盤中資料）" if any(i["intraday"] for i in items) else ""
-    trs = ""
-    for i in items:
+    cells = ""
+    for k, i in enumerate(items):
         c = color(i["chg"])
-        trs += (f'<tr style="border-bottom:1px solid #eee">'
-                f'<td style="font-size:28px;font-weight:700;padding:12px 0;width:190px">{i["name"]}</td>'
-                f'<td style="font-size:30px;font-weight:800;text-align:right;width:190px">{i["close"]:,.2f}</td>'
-                f'<td style="text-align:right;color:{c};width:200px"><div style="font-size:30px;font-weight:900">{signed(i["pct"])}%</div>'
-                f'<div style="font-size:19px">{signed(i["chg"])}</div></td>'
-                f'<td style="text-align:right;padding-left:20px">{spark(i["series"])}</td></tr>')
+        mark = "▲" if i["chg"] > 0 else "▼" if i["chg"] < 0 else "－"
+        cells += (f'<div><div style="font-size:26px;font-weight:700">{i["name"]}</div>'
+                  f'<div style="display:flex;align-items:baseline;justify-content:space-between;color:{c};margin:2px 0 8px">'
+                  f'<span style="font-size:36px;font-weight:900">{i["close"]:,.2f}</span>'
+                  f'<span style="font-size:21px;font-weight:700">{mark} {abs(i["chg"]):,.2f}（{abs(i["pct"]):.2f}%）</span></div>'
+                  f'{area(i["series"], i["base"], k)}'
+                  f'<div style="font-size:16px;color:#777;margin-top:4px">平盤 {i["base"]:,.2f}</div></div>')
     body = f"""
 <div class="card">
   <div class="hd"><h1>美股四大指數<span class="unit">收盤{note}</span></h1><div class="dt">美東 {'、'.join(md(x) for x in dates)}</div></div>
-  <table style="width:100%;border-collapse:collapse">
-    <tr style="font-size:17px;color:#888"><td></td><td style="text-align:right">收盤</td><td style="text-align:right">漲跌</td><td style="text-align:right">近一個月走勢</td></tr>
-    {trs}
-  </table>
-  <div class="ft"><span>資料來源：{html.escape(d['source'])}</span><span>僅供內部參考</span></div>
+  <div style="display:grid;grid-template-columns:396px 396px;justify-content:space-between;row-gap:24px">{cells}</div>
+  <div class="ft"><span>當日走勢，虛線為平盤（前一交易日收盤）｜資料來源：{html.escape(d['source'])}</span><span>僅供內部參考</span></div>
 </div>"""
     return page(body)
 
@@ -444,19 +670,24 @@ def _others(n: dict) -> str:
 
 
 def duty_page(day: dt.date, images: list[tuple[str, str]], errors: list[str], news: list[dict],
-              window: tuple[dt.datetime, dt.datetime]) -> str:
+              window: tuple[dt.datetime, dt.datetime], top_count: int, notes: list[str]) -> str:
     span = f"{md(window[0].date())} {window[0]:%H:%M} ～ {md(window[1].date())} {window[1]:%H:%M}"
     imgs = "".join(
         f'<figure><figcaption>{html.escape(t)}　<a href="{f}" download>下載</a></figcaption><img src="{f}" alt="{html.escape(t)}"></figure>'
         for t, f in images
     )
     errs = "".join(f"<li>{html.escape(e)}</li>" for e in errors)
-    items = "".join(
+    rows = [
         f'<label class="n"><input type="checkbox" data-t="{html.escape(n["title"])}" data-l="{html.escape(n["link"])}">'
         f'<span><b>{html.escape(n["title"])}</b><small>{html.escape(n["source"])}　{n["time"]}</small>{_others(n)}</span>'
         f'<button class="sh" type="button" onclick="shareOne(event,this)">分享</button></label>'
         for n in news
-    )
+    ]
+    items = "".join(rows[:top_count])
+    if rows[top_count:]:
+        items += (f'<details class="more"><summary>看更多新聞（{len(rows) - top_count} 則）</summary>'
+                  + "".join(rows[top_count:]) + "</details>")
+    tips = "".join(f'<p class="tip">※ {html.escape(t)}</p>' for t in notes)
     return f"""<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>晨報 {day.isoformat()}</title>
 <meta name="robots" content="noindex,nofollow">
@@ -479,6 +710,8 @@ img{{width:100%;display:block}}
 .imgbtn{{width:100%;margin:0 0 14px;background:#06c755}}
 .n span{{min-width:0;overflow-wrap:anywhere}}
 .n details{{font-size:12px;color:#666;margin-top:4px}} .n details ul{{margin:4px 0 0;padding-left:18px}}
+.tip{{font-size:13px;color:#8a6d00;margin:0 0 8px}}
+.more>summary{{padding:12px;background:#fff;border-radius:8px;margin-bottom:6px;font-size:15px;color:#1565c0;text-align:center}}
 .n b{{display:block;font-size:15px;font-weight:600}} .n small{{color:#888;font-size:12px}}
 .bar{{position:sticky;bottom:0;background:#fff;padding:10px;border-top:1px solid #ddd;display:flex;gap:8px}}
 button{{flex:1;padding:12px;font-size:16px;border:0;border-radius:8px;background:#1565c0;color:#fff}}
@@ -493,7 +726,8 @@ footer{{font-size:12px;color:#888;padding:12px;text-align:center}}
 <button class="imgbtn" type="button" onclick="shareImages()">一次分享三張圖</button>
 {imgs}
 <h2>② 新聞（勾選要貼的幾則）</h2>
-<p style="font-size:13px;color:#666;margin:-4px 0 8px">發布時間：{span}　共 {len(news)} 則（同事件已合併）</p>
+<p style="font-size:13px;color:#666;margin:-4px 0 8px">發布時間：{span}　依重要程度排序，同事件已合併</p>
+{tips}
 {items or '<p>這段時間沒有抓到新聞。</p>'}
 <div id="msg"></div>
 </main>
@@ -587,11 +821,13 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=True)
     browser = find_browser(cfg)
 
+    notes: list[str] = []  # 不影響主要內容的小問題，顯示在新聞區上方
+    days = cfg["calendar"]["trend_days"]
     # 三張圖各自獨立：某一項失敗時，其他照常產生
     jobs = [
-        ("三大法人買賣超", "1_institutional", lambda: get_institutional(prev_day), card_institutional, 480),
-        ("融資融券餘額增減", "2_margin", lambda: get_margin(prev_day), card_margin, 425),
-        ("美股四大指數", "3_us_indices", lambda: get_us(cfg["us_indices"], brief_at), card_us, 485),
+        ("三大法人買賣超", "1_institutional", lambda: with_trend(get_institutional, prev_day, days, notes, "三大法人"), card_institutional, 900),
+        ("融資融券餘額增減", "2_margin", lambda: get_margin_full(prev_day, days, notes), card_margin, 1080),
+        ("美股四大指數", "3_us_indices", lambda: get_us(cfg["us_indices"], brief_at), card_us, 700),
     ]
     images, errors, dates = [], [], {}
     for title, name, getter, render, height in jobs:
@@ -613,15 +849,18 @@ def main() -> int:
         errors.append("三大法人與融資融券的資料日期不一致：" + "、".join(md(x) for x in sorted(tw_dates)))
 
     try:
-        news = get_news(cfg["news"], news_start, news_end)
+        news = get_news(cfg["news"], news_start, news_end, notes)
     except Exception as e:
         news, _ = [], errors.append(f"新聞：{e}")
 
-    (out / "index.html").write_text(duty_page(today, images, errors, news, (news_start, news_end)), encoding="utf-8")
+    (out / "index.html").write_text(duty_page(today, images, errors, news, (news_start, news_end),
+                                              cfg["news"]["top_count"], notes), encoding="utf-8")
     print(f"新聞範圍：{news_start:%m/%d %H:%M} ～ {news_end:%m/%d %H:%M}")
     print(f"完成：{out / 'index.html'}（圖片 {len(images)} 張、新聞 {len(news)} 則、問題 {len(errors)} 項）")
     for e in errors:
         print(f"[問題] {e}")
+    for t in notes:
+        print(f"[提醒] {t}")
     return 0
 
 

@@ -13,9 +13,9 @@ python brief.py --force    # 休市日也強制產生
 ```
 
 產出位置：`out/日期/`
-- `1_institutional.png`：三大法人買賣超（上市，億元）
-- `2_margin.png`：融資融券餘額增減（上市）
-- `3_us_indices.png`：美股四大指數收盤、漲跌與近一個月走勢
+- `1_institutional.png`：三大法人買賣超（上市，億元），含近十個交易日趨勢
+- `2_margin.png`：融資融券餘額增減（上市），含近一年高低點與近十個交易日趨勢
+- `3_us_indices.png`：美股四大指數收盤、漲跌與當日走勢（虛線為平盤，以上紅、以下綠）
 - `index.html`：值日生頁面（圖片＋新聞勾選＋一鍵複製）
 
 ## 資料來源
@@ -24,6 +24,7 @@ python brief.py --force    # 休市日也強制產生
 |------|------|------|
 | 三大法人 | 臺灣證券交易所 | 盤後公布；早上執行時為前一交易日 |
 | 融資融券 | 臺灣證券交易所 | 晚間公布；官方註明今日餘額為輔助參考 |
+| 資券近一年歷史 | FinMind | 彙整證交所資料，用來計算高低點與趨勢；抓不到時不標註高低點 |
 | 美股指數 | Yahoo Finance | 非官方介面，可能變動；可在 `config.json` 換來源 |
 | 新聞 | 鉅亨網、經濟日報、Yahoo 股市、中央社、Google 新聞的 RSS | 只取標題與連結，不轉貼全文；同事件保留最詳盡的一則 |
 | 休市日 | 臺灣證券交易所開休市表 | 抓不到時只依週末判斷 |
@@ -39,11 +40,14 @@ python brief.py --force    # 休市日也強制產生
 - `us_indices.items`：要顯示的指數。
 - `news.sources`：新聞來源，可以自行增減。
 - `news.after_close_hours`：新聞從前一交易日收盤後幾小時開始收，到晨報時間（`brief_time`）為止。
+- `news.top_count`、`news.more_count`：直接顯示的則數，以及收在「看更多」的則數。
+- `news.priority_words`、`news.exclude_patterns`：往前排的字詞，以及不收的字詞。
+- `calendar.trend_days`：趨勢圖的交易日數。
 - `calendar.market`：市場別，預設台灣。
 
 ## 每天自動執行（GitHub）
 
-`.github/workflows/brief.yml` 會在每個平日 06:00（台灣時間）於 GitHub 雲端執行，結果發布到 GitHub Pages，手機開固定網址即可。
+`.github/workflows/brief.yml` 會在每個平日 05:50（台灣時間）於 GitHub 雲端執行，結果發布到 GitHub Pages，手機開固定網址即可。
 
 - 休市日不產生，網頁維持上一份。
 - 手動補跑：GitHub 專案頁 → Actions → 晨報 → Run workflow。

@@ -14,11 +14,11 @@
     "market": "TW",
     "_market_說明": "市場別欄位，預設台灣；之後可擴充其他市場",
     "skip_non_trading_day": true,
-    "tw_close_time": "13:30"
+    "tw_close_time": "13:30",
+    "trend_days": 10
   },
   "us_indices": {
     "source_name": "Yahoo Finance（非官方介面）",
-    "range": "1mo",
     "items": [
       {
         "symbol": "^DJI",
@@ -43,6 +43,18 @@
     "after_close_hours": 1,
     "max_per_source": 40,
     "similar_threshold": 0.6,
+    "_挑選說明": "top_count：直接顯示幾則；more_count：收在「看更多」的則數；priority_words：標題含這些字詞會往前排；exclude_patterns：標題符合就不收；topic_threshold：判斷是否同一主題的門檻",
+    "top_count": 15,
+    "more_count": 25,
+    "topic_threshold": 0.35,
+    "_topic_limits_說明": "同一類主題最多先排幾則（左邊是標題的比對規則），超過的排到後面",
+    "topic_limits": {
+      "美股收|美股盤後|美股.*全收|《美股》": 2,
+      "台指期|夜盤": 1,
+      "台股.*(跌|漲|崩|殺)|台股盤後|三大法人": 2
+    },
+    "priority_words": ["美股收", "美股盤後", "費半", "輝達", "台積電", "外資", "三大法人", "台指期", "聯準會", "Fed", "降息", "升息", "PCE", "CPI", "GDP", "央行", "匯率", "關稅", "出口管制", "晶片管制", "法案", "財經大事", "盤前要聞", "金管會", "處置", "鴻海", "聯發科", "法說", "營收"],
+    "exclude_patterns": ["大樂透", "威力彩", "今彩", "539", "發票", "美股特報", "美股盤前", "美股早盤", "美股開", "美股盤中", "美股異動", "開盤走低", "開盤走高", "快訊", "網友", "網嘆", "網喊", "網直言", "網敲碗", "股民", "小白", "逃命", "喊跌無可跌", "TradingView", "Moomoo"],
     "sources": [
       {
         "name": "鉅亨網台股",
