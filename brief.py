@@ -673,7 +673,7 @@ def duty_page(day: dt.date, images: list[tuple[str, str]], errors: list[str], ne
               window: tuple[dt.datetime, dt.datetime], top_count: int, notes: list[str]) -> str:
     span = f"{md(window[0].date())} {window[0]:%H:%M} ～ {md(window[1].date())} {window[1]:%H:%M}"
     imgs = "".join(
-        f'<figure><figcaption>{html.escape(t)}　<a href="{f}" download>下載</a></figcaption><img src="{f}" alt="{html.escape(t)}"></figure>'
+        f'<figure><figcaption>{html.escape(t)}　<a href="{f}" download>下載</a><button class="cp" type="button" onclick="copyImage(this)">複製圖片</button></figcaption><img src="{f}" alt="{html.escape(t)}"></figure>'
         for t, f in images
     )
     errs = "".join(f"<li>{html.escape(e)}</li>" for e in errors)
@@ -708,6 +708,9 @@ img{{width:100%;display:block}}
 .n span{{flex:1}}
 .sh{{flex:none;padding:6px 10px;font-size:13px;background:#06c755;border-radius:6px}}
 .imgbtn{{width:100%;margin:0 0 14px;background:#06c755}}
+.cp{{display:none;margin-left:12px;padding:6px 12px;font-size:13px;background:#06c755;border-radius:6px}}
+.pc .cp{{display:inline-block}} .pc .imgbtn{{display:none}}
+#toast{{position:fixed;left:50%;top:64px;transform:translateX(-50%);background:#222;color:#fff;padding:12px 20px;border-radius:8px;font-size:15px;z-index:9;display:none}}
 .n span{{min-width:0;overflow-wrap:anywhere}}
 .n details{{font-size:12px;color:#666;margin-top:4px}} .n details ul{{margin:4px 0 0;padding-left:18px}}
 .tip{{font-size:13px;color:#8a6d00;margin:0 0 8px}}
@@ -732,7 +735,7 @@ footer{{font-size:12px;color:#888;padding:12px;text-align:center}}
 <div id="msg"></div>
 </main>
 <div class="bar"><button style="flex:2;background:#06c755" onclick="shareLinks()">分享勾選的新聞</button><button style="background:#666" onclick="copyLinks()">複製</button></div>
-<textarea id="buf"></textarea>
+<textarea id="buf"></textarea><div id="toast" role="status"></div>
 <footer>只使用公開資料，僅供內部參考。圖片與數字請核對後再貼出。</footer>
 <script>
 // 版本檢查：從主畫面打開時手機可能顯示快取的舊版；發現網路上有新版就自動重新載入
@@ -750,8 +753,22 @@ function pickedText(){{
   const picked=[...document.querySelectorAll('.n input:checked')].map(i=>'・'+i.dataset.t+'\\n'+i.dataset.l);
   return [picked.length,picked.join('\\n\\n')];
 }}
-// 分享文字：先叫出手機分享選單；叫不出來時改開 LINE 的分享頁（直接選群組）
+// 電腦版 LINE 從 Windows 分享視窗接收後不會真的送出，所以電腦上改成「複製，再到群組貼上」
+const PC=!/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)&&!(/Macintosh/.test(navigator.userAgent)&&navigator.maxTouchPoints>1);
+if(PC)document.documentElement.classList.add('pc');
+let toastTimer;
+function toast(t){{const e=document.getElementById('toast');e.textContent=t;e.style.display='block';clearTimeout(toastTimer);toastTimer=setTimeout(()=>e.style.display='none',4000);}}
+// 複製單張圖片（剪貼簿一次只能放一張）
+function copyImage(btn){{
+  const img=btn.closest('figure').querySelector('img');
+  const fail=()=>toast('無法複製，請在圖片上按右鍵選「複製圖片」');
+  if(!(navigator.clipboard&&window.ClipboardItem)){{fail();return;}}
+  const blob=fetch(img.src).then(r=>{{if(!r.ok)throw new Error(r.status);return r.blob();}});
+  navigator.clipboard.write([new ClipboardItem({{'image/png':blob}})]).then(()=>toast('已複製圖片，請到 LINE 群組按 Ctrl+V'),fail);
+}}
+// 分享文字：電腦直接複製；手機先叫出分享選單，叫不出來時改開 LINE 的分享頁（直接選群組）
 function shareText(text){{
+  if(PC){{copyText(text,()=>toast('已複製新聞，請到 LINE 群組按 Ctrl+V'));return;}}
   const line=()=>location.href='https://line.me/R/share?text='+encodeURIComponent(text);
   if(navigator.share){{navigator.share({{text}}).catch(e=>{{if(e.name!=='AbortError')line();}});}}
   else line();
@@ -759,7 +776,7 @@ function shareText(text){{
 // 分享勾選的新聞（合成一則訊息）
 function shareLinks(){{
   const [n,text]=pickedText();const msg=document.getElementById('msg');
-  if(!n){{msg.textContent='請先勾選新聞';return;}}
+  if(!n){{msg.textContent='請先勾選新聞';if(PC)toast('請先勾選新聞');return;}}
   shareText(text);
 }}
 // 把勾選的新聞組成「標題＋連結」的文字並複製
@@ -768,7 +785,9 @@ function copyLinks(){{
   const msg=document.getElementById('msg');
   if(!picked.length){{msg.textContent='請先勾選新聞';return;}}
   const text=picked.join('\\n\\n');
-  const done=()=>msg.textContent='已複製 '+picked.length+' 則';
+  copyText(text,()=>{{msg.textContent='已複製 '+picked.length+' 則';}});
+}}
+function copyText(text,done){{
   if(navigator.clipboard&&window.isSecureContext){{navigator.clipboard.writeText(text).then(done,()=>fallback(text,done));}}
   else fallback(text,done);
 }}
